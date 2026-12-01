@@ -22,7 +22,9 @@ os.chdir("/")
 
 
 def inside(path):
-    return os.path.realpath(path).startswith(os.path.realpath(appdir) + os.sep)
+    root = os.path.realpath(appdir)
+    path = os.path.realpath(path)
+    return path == root or path.startswith(root + os.sep)
 
 
 # Everything must come from the bundle, not the host
