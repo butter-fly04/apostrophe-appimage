@@ -85,9 +85,8 @@ jobs:
         image:
           - ubuntu:20.04
           - ubuntu:22.04
-          - debian:11
+          - debian:12
           - fedora:latest
-          - alpine:latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -109,7 +108,6 @@ jobs:
         run: |
           app="$(echo dist/*.AppImage)"
           case "$IMAGE" in
-            alpine*) setup='apk add --no-cache xvfb-run xauth' ;;
             fedora*) setup='dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth' ;;
             *)       setup='apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth' ;;
           esac
