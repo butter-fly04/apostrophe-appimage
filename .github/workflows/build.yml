@@ -24,6 +24,8 @@ on:
     paths-ignore:
       - "**.md"
       - ".gitignore"
+      - "anylinux/**"
+      - ".github/workflows/build-anylinux.yml"
 
 permissions:
   contents: write

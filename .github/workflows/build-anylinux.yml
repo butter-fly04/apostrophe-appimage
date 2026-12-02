@@ -1,0 +1,149 @@
+name: Build Apostrophe Anylinux AppImage
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag (blank = newest)"
+        required: false
+        default: ""
+        type: string
+      release:
+        description: "Publish a release if all tests pass"
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches: [anylinux, main]
+    paths:
+      - "anylinux/**"
+      - ".github/workflows/build-anylinux.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: anylinux-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Tool versions pinned to commits. Update deliberately.
+  QUICK_SHARUN: https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/63dba184cf7adc08e4b26682ffe1f39e3c6ca487/useful-tools/quick-sharun.sh
+  DEBLOATED_PACKAGES: https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/63dba184cf7adc08e4b26682ffe1f39e3c6ca487/useful-tools/get-debloated-pkgs.sh
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        env:
+          REQUESTED: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${REQUESTED:-$(bash packaging/latest-tag.sh https://gitlab.gnome.org/World/apostrophe.git)}"
+          [[ "$tag" =~ ^v[0-9][0-9A-Za-z.-]*$ ]] || { echo "bad tag: $tag" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container: ghcr.io/pkgforge-dev/archlinux:latest
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare container
+        uses: pkgforge-dev/anylinux-setup-action@ba7321e11074f9e387a0634e653d09b115d576cd
+      - name: Install dependencies and build Apostrophe
+        run: sh anylinux/get-dependencies.sh
+      - name: Make AppImage
+        run: sh anylinux/make-appimage.sh
+      - name: Launch test
+        run: quick-sharun --test ./dist/*.AppImage
+      - name: Checksum and size
+        run: |
+          cd dist
+          sha256sum *.AppImage > "$(echo *.AppImage).sha256"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anylinux-appimage
+          path: dist/*
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:20.04
+          - ubuntu:22.04
+          - debian:12
+          - fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anylinux-appimage
+          path: dist
+      - run: chmod +x dist/*.AppImage
+
+      - name: Headless test in a bare ${{ matrix.image }}
+        run: |
+          app="$(echo dist/*.AppImage)"
+          docker run --rm -e APPIMAGE_EXTRACT_AND_RUN=1 \
+            -v "$PWD:/work:ro" -w /tmp "${{ matrix.image }}" \
+            "/work/$app" python3 /work/anylinux/tests/selftest.py
+
+      - name: Preview test with a virtual display
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          app="$(echo dist/*.AppImage)"
+          case "$IMAGE" in
+            fedora*) setup='dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth' ;;
+            *)       setup='apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth' ;;
+          esac
+          # The sandbox is disabled only because Docker blocks it in CI
+          docker run --rm \
+            -e APPIMAGE_EXTRACT_AND_RUN=1 \
+            -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+            -e WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+            -v "$PWD:/work:ro" -w /tmp "$IMAGE" \
+            sh -c "$setup && xvfb-run -a /work/$app python3 /work/anylinux/tests/webkit_test.py"
+
+  release:
+    needs: [resolve, build, test]
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: anylinux-appimage
+          path: dist
+      - name: Publish separate release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          release="anylinux-$TAG"
+          if gh release view "$release" >/dev/null 2>&1; then
+            gh release upload "$release" dist/* --clobber
+          else
+            gh release create "$release" dist/* \
+              --target "$GITHUB_SHA" \
+              --latest=false \
+              --title "Apostrophe $TAG (Anylinux, portable)" \
+              --notes "Portable build with bundled glibc and graphics libraries. The Fedora 44 build is released separately as $TAG."
+          fi
