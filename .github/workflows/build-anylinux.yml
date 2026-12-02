@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
   push:
-    branches: [anylinux, main]
+    branches: [main]
     paths:
       - "anylinux/**"
       - ".github/workflows/build-anylinux.yml"
@@ -68,11 +68,15 @@ jobs:
         run: |
           cd dist
           sha256sum *.AppImage > "$(echo *.AppImage).sha256"
+          rm -f appinfo
           ls -l
       - uses: actions/upload-artifact@v4
         with:
           name: anylinux-appimage
-          path: dist/*
+          path: |
+            dist/*.AppImage
+            dist/*.zsync
+            dist/*.sha256
           if-no-files-found: error
 
   test:
@@ -138,12 +142,32 @@ jobs:
         run: |
           set -euo pipefail
           release="anylinux-$TAG"
+          shopt -s nullglob
+          assets=(dist/*.AppImage dist/*.zsync dist/*.sha256)
+          if [ "${#assets[@]}" -ne 3 ]; then
+            echo "error: expected AppImage, zsync and sha256, found ${#assets[@]}" >&2
+            ls -l dist >&2
+            exit 1
+          fi
+          notes="$(mktemp)"
+          {
+            echo "Portable Apostrophe ${TAG#v} build with bundled glibc and graphics libraries."
+            echo
+            echo "- Upstream: https://gitlab.gnome.org/World/apostrophe.git"
+            echo "- Build environment: Arch Linux container with quick-sharun (DwarFS, zstd)"
+            echo "- Update information: \`anylinux-$TAG\`"
+            echo "- Tested in CI: Ubuntu 20.04, Ubuntu 22.04, Debian 12, Fedora latest (headless and WebKit preview)"
+            echo "- Manually verified: Fedora 44 and Linux Mint 22.3"
+            echo
+            echo "The Fedora 44 build is released separately as \`$TAG\` and remains the repository's **Latest** release. This portable release is intentionally not marked Latest."
+          } > "$notes"
           if gh release view "$release" >/dev/null 2>&1; then
-            gh release upload "$release" dist/* --clobber
+            gh release upload "$release" "${assets[@]}" --clobber
+            gh release edit "$release" --notes-file "$notes"
           else
-            gh release create "$release" dist/* \
+            gh release create "$release" "${assets[@]}" \
               --target "$GITHUB_SHA" \
               --latest=false \
               --title "Apostrophe $TAG (Anylinux, portable)" \
-              --notes "Portable build with bundled glibc and graphics libraries. The Fedora 44 build is released separately as $TAG."
+              --notes-file "$notes"
           fi

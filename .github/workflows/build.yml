@@ -204,6 +204,8 @@ jobs:
             echo "- SHA-256: \`$(cut -d' ' -f1 "$sha")\`"
             echo
             echo "Requires glibc 2.43 or newer (Ubuntu 26.04, Linux Mint 27, or newer)."
+            echo
+            echo "A portable build with bundled glibc is available as \`anylinux-$TAG\`."
           } > "$notes"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
